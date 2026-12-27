@@ -24,6 +24,8 @@ os.makedirs(DATA_FOLDER, exist_ok=True)
 os.makedirs(BASELINE_FOLDER, exist_ok=True)
 os.makedirs(EVIDENCE_FOLDER, exist_ok=True)
 
+HASH_ALGORITHMS = ("md5", "sha1", "sha256")
+
 
 def load_records():
     if not os.path.exists(HASH_FILE):
@@ -45,17 +47,95 @@ def save_records(records):
     os.replace(temp_file, HASH_FILE)
 
 
-def calculate_hash(file_path):
-    sha256 = hashlib.sha256()
+# CALCULATE ALL THREE HASHES
+def calculate_hashes(file_path):
+
+    hashers = {
+        "md5": hashlib.md5(),
+        "sha1": hashlib.sha1(),
+        "sha256": hashlib.sha256()
+    }
 
     with open(file_path, "rb") as file:
-        for chunk in iter(lambda: file.read(4096), b""):
-            sha256.update(chunk)
 
-    return sha256.hexdigest()
+        for chunk in iter(lambda: file.read(4096), b""):
+
+            for hasher in hashers.values():
+                hasher.update(chunk)
+
+    return {
+        name: hasher.hexdigest()
+        for name, hasher in hashers.items()
+    }
+
+
+# MIGRATE OLD SHA-256 RECORDS WHEN POSSIBLE
+def get_original_hashes(details):
+
+    saved_hashes = details.get("original_hashes")
+
+    if isinstance(saved_hashes, dict) and all(
+        saved_hashes.get(name) for name in HASH_ALGORITHMS
+    ):
+        return saved_hashes, False, False
+
+    old_sha256 = details.get("original_hash")
+    baseline_name = details.get("baseline_file")
+
+    if baseline_name:
+
+        baseline_path = os.path.join(
+            BASELINE_FOLDER, baseline_name
+        )
+
+        if os.path.isfile(baseline_path):
+
+            baseline_hashes = calculate_hashes(baseline_path)
+
+            if baseline_hashes["sha256"] == old_sha256:
+
+                details["original_hashes"] = baseline_hashes
+
+                return baseline_hashes, False, True
+
+    # Old record cannot be fully migrated.
+    return {
+        "md5": None,
+        "sha1": None,
+        "sha256": old_sha256
+    }, True, False
+
+
+def get_latest_hashes(details, original_hashes):
+
+    saved_hashes = details.get("latest_upload_hashes")
+
+    if isinstance(saved_hashes, dict) and all(
+        saved_hashes.get(name) for name in HASH_ALGORITHMS
+    ):
+        return saved_hashes
+
+    latest_sha256 = details.get(
+        "latest_upload_hash",
+        original_hashes.get("sha256")
+    )
+
+    if (
+        details.get("latest_upload_status", "SAFE") == "SAFE"
+        and latest_sha256 == original_hashes.get("sha256")
+        and all(original_hashes.get(name) for name in HASH_ALGORITHMS)
+    ):
+        return original_hashes
+
+    return {
+        "md5": None,
+        "sha1": None,
+        "sha256": latest_sha256
+    }
 
 
 def get_file_id(filename):
+
     return hashlib.sha256(
         filename.casefold().encode("utf-8")
     ).hexdigest()
@@ -63,6 +143,7 @@ def get_file_id(filename):
 
 @app.route("/")
 def home():
+
     return render_template("index.html")
 
 
@@ -83,6 +164,7 @@ def upload_file():
         return jsonify({"error": "Invalid filename."}), 400
 
     file_id = get_file_id(original_name)
+
     records = load_records()
 
     temp_name = uuid.uuid4().hex + ".tmp"
@@ -90,13 +172,16 @@ def upload_file():
 
     uploaded_file.save(temp_path)
 
-    current_hash = calculate_hash(temp_path)
+    # Calculate MD5, SHA-1 and SHA-256
+    current_hashes = calculate_hashes(temp_path)
+
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    # FIRST UPLOAD: establish original baseline
+    # FIRST UPLOAD: ESTABLISH ORIGINAL BASELINE
     if file_id not in records:
 
         baseline_name = file_id + ".bin"
+
         baseline_path = os.path.join(
             BASELINE_FOLDER, baseline_name
         )
@@ -104,40 +189,79 @@ def upload_file():
         os.replace(temp_path, baseline_path)
 
         records[file_id] = {
+
             "name": original_name,
-            "original_hash": current_hash,
+
+            "original_hashes": current_hashes,
+            "original_hash": current_hashes["sha256"],
+
             "baseline_file": baseline_name,
+
             "uploaded_at": now,
+
             "latest_upload_status": "SAFE",
-            "latest_upload_hash": current_hash,
+
+            "latest_upload_hashes": current_hashes,
+            "latest_upload_hash": current_hashes["sha256"],
+
             "latest_upload_at": now,
+
             "evidence": []
         }
 
         save_records(records)
 
         return jsonify({
+
             "message": "Original file registered successfully.",
+
             "filename": original_name,
+
             "status": "SAFE",
-            "original_hash": current_hash,
-            "current_hash": current_hash,
+
+            "original_hashes": current_hashes,
+            "current_hashes": current_hashes,
+
+            # Old fields retained for frontend compatibility
+            "original_hash": current_hashes["sha256"],
+            "current_hash": current_hashes["sha256"],
+
             "evidence_saved": False
         })
 
-    # EXISTING FILE: compare against original baseline
-    details = records[file_id]
-    original_hash = details["original_hash"]
+    # EXISTING FILE: COMPARE WITH ORIGINAL HASHES
 
-    print("ORIGINAL HASH:", original_hash)
-    print("CURRENT HASH:", current_hash)
+    details = records[file_id]
+
+    original_hashes, legacy_mode, migrated = get_original_hashes(details)
+
+    print("ORIGINAL HASHES:", original_hashes)
+    print("CURRENT HASHES:", current_hashes)
     print("FILE NAME:", original_name)
-    if current_hash == original_hash:
+
+    if legacy_mode:
+
+        # Older records may only have SHA-256.
+        hashes_match = (
+            current_hashes["sha256"] == original_hashes["sha256"]
+        )
+
+    else:
+
+        # All three hashes must match.
+        hashes_match = all(
+            current_hashes[name] == original_hashes[name]
+            for name in HASH_ALGORITHMS
+        )
+
+    if hashes_match:
 
         os.remove(temp_path)
 
         status = "SAFE"
+
         message = "File integrity verified. No changes detected."
+
         evidence_saved = False
 
     else:
@@ -158,30 +282,56 @@ def upload_file():
 
         os.replace(temp_path, evidence_path)
 
-        details["evidence"].append({
+        details.setdefault("evidence", []).append({
+
             "filename": evidence_name,
-            "original_hash": original_hash,
-            "modified_hash": current_hash,
+
+            "original_hashes": original_hashes,
+
+            "modified_hashes": current_hashes,
+
+            "original_hash": original_hashes["sha256"],
+
+            "modified_hash": current_hashes["sha256"],
+
             "detected_at": now
         })
 
         status = "TAMPERED"
+
         message = "File modification detected. Evidence preserved."
+
         evidence_saved = True
 
-    # SAVE THE LATEST UPLOAD RESULT
+    # SAVE LATEST UPLOAD RESULT
+
     details["latest_upload_status"] = status
-    details["latest_upload_hash"] = current_hash
+
+    details["latest_upload_hashes"] = current_hashes
+
+    details["latest_upload_hash"] = current_hashes["sha256"]
+
     details["latest_upload_at"] = now
 
     save_records(records)
 
     return jsonify({
+
         "message": message,
+
         "filename": original_name,
+
         "status": status,
-        "original_hash": original_hash,
-        "current_hash": current_hash,
+
+        "original_hashes": original_hashes,
+
+        "current_hashes": current_hashes,
+
+        # Old fields retained for frontend compatibility
+        "original_hash": original_hashes["sha256"],
+
+        "current_hash": current_hashes["sha256"],
+
         "evidence_saved": evidence_saved
     })
 
@@ -190,9 +340,17 @@ def upload_file():
 def check_files():
 
     records = load_records()
+
     results = []
 
+    records_changed = False
+
     for file_id, details in records.items():
+
+        original_hashes, legacy_mode, migrated = get_original_hashes(details)
+
+        if migrated:
+            records_changed = True
 
         baseline_path = os.path.join(
             BASELINE_FOLDER,
@@ -202,33 +360,67 @@ def check_files():
         if not os.path.isfile(baseline_path):
 
             status = "MISSING"
-            current_hash = "File not found"
+
+            current_hashes = {
+                "md5": None,
+                "sha1": None,
+                "sha256": "File not found"
+            }
 
         else:
 
-            baseline_hash = calculate_hash(baseline_path)
+            baseline_hashes = calculate_hashes(baseline_path)
 
-            if baseline_hash != details["original_hash"]:
-                status = "TAMPERED"
-                current_hash = baseline_hash
+            if legacy_mode:
+
+                baseline_modified = (
+                    baseline_hashes["sha256"]
+                    != original_hashes["sha256"]
+                )
 
             else:
+
+                baseline_modified = any(
+                    baseline_hashes[name] != original_hashes[name]
+                    for name in HASH_ALGORITHMS
+                )
+
+            if baseline_modified:
+
+                status = "TAMPERED"
+
+                current_hashes = baseline_hashes
+
+            else:
+
                 status = details.get(
                     "latest_upload_status", "SAFE"
                 )
 
-                current_hash = details.get(
-                    "latest_upload_hash",
-                    baseline_hash
+                current_hashes = get_latest_hashes(
+                    details, original_hashes
                 )
 
         results.append({
+
             "name": details["name"],
-            "original_hash": details["original_hash"],
-            "current_hash": current_hash,
+
+            "original_hashes": original_hashes,
+
+            "current_hashes": current_hashes,
+
+            # Old fields retained for frontend compatibility
+            "original_hash": original_hashes["sha256"],
+
+            "current_hash": current_hashes["sha256"],
+
             "status": status,
+
             "uploaded_at": details["uploaded_at"]
         })
+
+    if records_changed:
+        save_records(records)
 
     safe_count = sum(
         1 for item in results if item["status"] == "SAFE"
@@ -243,11 +435,17 @@ def check_files():
     )
 
     return jsonify({
+
         "files": results,
+
         "total": len(results),
+
         "safe": safe_count,
+
         "tampered": tampered_count,
+
         "missing": missing_count,
+
         "last_checked": datetime.now().strftime(
             "%Y-%m-%d %H:%M:%S"
         )
@@ -256,11 +454,15 @@ def check_files():
 
 @app.errorhandler(413)
 def file_too_large(error):
+
     return jsonify({
+
         "error": "File is too large. Maximum size is 16 MB."
+
     }), 413
 
 
 if __name__ == "__main__":
+
     app.run(debug=True)
 

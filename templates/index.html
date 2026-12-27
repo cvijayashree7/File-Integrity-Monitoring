@@ -52,8 +52,8 @@
         <div>
             <h2>File Integrity Monitoring</h2>
             <p>
-                Automatically detect unauthorized changes
-                using SHA-256 hash verification.
+                Detect unauthorized changes using
+                MD5, SHA-1 and SHA-256 hash verification.
             </p>
         </div>
         <div class="shield">🛡️</div>
@@ -94,7 +94,7 @@
         <div class="section-heading">
             <div>
                 <h2>Add File for Monitoring</h2>
-                <p>Choose a file to calculate its original SHA-256 hash.</p>
+                <p>Choose a file to calculate its original hashes.</p>
             </div>
         </div>
 
@@ -132,6 +132,7 @@
             </div>
         </div>
 
+
         <div class="table-container">
 
             <table>
@@ -139,6 +140,7 @@
                 <thead>
                     <tr>
                         <th>FILE NAME</th>
+                        <th>HASH ALGORITHM</th>
                         <th>ORIGINAL HASH</th>
                         <th>CURRENT HASH</th>
                         <th>STATUS</th>
@@ -147,7 +149,7 @@
 
                 <tbody id="fileTable">
                     <tr>
-                        <td colspan="4" class="empty">
+                        <td colspan="5" class="empty">
                             No files added yet.
                         </td>
                     </tr>
@@ -183,11 +185,22 @@ const fileInput = document.getElementById("fileInput");
 
 let previousAlerts = new Set();
 
+const algorithms = ["md5", "sha1", "sha256"];
+
+const algorithmNames = {
+    md5: "MD5",
+    sha1: "SHA-1",
+    sha256: "SHA-256"
+};
+
+
 fileInput.addEventListener("change", function() {
+
     document.getElementById("fileName").textContent =
         fileInput.files.length
         ? fileInput.files[0].name
         : "Choose a file to upload";
+
 });
 
 
@@ -225,6 +238,7 @@ uploadForm.addEventListener("submit", async function(event) {
         message.className = "success-message";
 
         uploadForm.reset();
+
         document.getElementById("fileName").textContent =
             "Choose a file to upload";
 
@@ -273,7 +287,7 @@ async function checkIntegrity() {
 
             table.innerHTML = `
                 <tr>
-                    <td colspan="4" class="empty">
+                    <td colspan="5" class="empty">
                         No files added yet.
                     </td>
                 </tr>
@@ -283,41 +297,66 @@ async function checkIntegrity() {
             return;
         }
 
+
         data.files.forEach(file => {
 
-            const row = document.createElement("tr");
+            algorithms.forEach(algorithm => {
 
-            const name = document.createElement("td");
-            name.textContent = file.name;
+                const row = document.createElement("tr");
 
-            const original = document.createElement("td");
-            original.textContent =
-                file.original_hash.substring(0, 18) + "...";
-            original.title = file.original_hash;
+                const name = document.createElement("td");
+                name.textContent = file.name;
 
-            const current = document.createElement("td");
-            current.textContent =
-                file.current_hash.length > 30
-                ? file.current_hash.substring(0, 18) + "..."
-                : file.current_hash;
-            current.title = file.current_hash;
+                const algorithmCell = document.createElement("td");
+                algorithmCell.textContent =
+                    algorithmNames[algorithm];
 
-            const statusCell = document.createElement("td");
-            const badge = document.createElement("span");
+                const original = document.createElement("td");
 
-            badge.className = "status " + file.status.toLowerCase();
-            badge.textContent = file.status;
+                const originalHash =
+                    file.original_hashes?.[algorithm];
 
-            statusCell.appendChild(badge);
+                original.textContent = originalHash
+                    ? originalHash
+                    : "Not available";
 
-            row.appendChild(name);
-            row.appendChild(original);
-            row.appendChild(current);
-            row.appendChild(statusCell);
+                original.title = originalHash || "";
 
-            table.appendChild(row);
+                const current = document.createElement("td");
+
+                const currentHash =
+                    file.current_hashes?.[algorithm];
+
+                current.textContent = currentHash
+                    ? currentHash
+                    : "Not available";
+
+                current.title = currentHash || "";
+
+                const statusCell = document.createElement("td");
+
+                const badge = document.createElement("span");
+
+                badge.className =
+                    "status " + file.status.toLowerCase();
+
+                badge.textContent = file.status;
+
+                statusCell.appendChild(badge);
+
+                row.appendChild(name);
+                row.appendChild(algorithmCell);
+                row.appendChild(original);
+                row.appendChild(current);
+                row.appendChild(statusCell);
+
+                table.appendChild(row);
+
+            });
+
 
             // Alert when a new change is detected
+
             if (
                 file.status === "TAMPERED" ||
                 file.status === "MISSING"
@@ -327,10 +366,7 @@ async function checkIntegrity() {
 
                 if (!previousAlerts.has(alertKey)) {
 
-                    showAlert(
-                        file.status,
-                        file.name
-                    );
+                    showAlert(file.status, file.name);
 
                     previousAlerts.add(alertKey);
                 }
@@ -371,12 +407,16 @@ function showAlert(status, filename) {
 
 
 function closeAlert() {
+
     document.getElementById("alertBox").classList.remove("show");
+
 }
 
 
 // Check automatically every 3 seconds
+
 checkIntegrity();
+
 setInterval(checkIntegrity, 3000);
 
 </script>
