@@ -27,18 +27,23 @@ os.makedirs(EVIDENCE_FOLDER, exist_ok=True)
 HASH_ALGORITHMS = ("md5", "sha1", "sha256")
 
 
+# LOAD SAVED RECORDS
 def load_records():
+
     if not os.path.exists(HASH_FILE):
         return {}
 
     try:
         with open(HASH_FILE, "r", encoding="utf-8") as file:
             return json.load(file)
+
     except (json.JSONDecodeError, OSError):
         return {}
 
 
+# SAVE RECORDS
 def save_records(records):
+
     temp_file = HASH_FILE + ".tmp"
 
     with open(temp_file, "w", encoding="utf-8") as file:
@@ -106,6 +111,7 @@ def get_original_hashes(details):
     }, True, False
 
 
+# GET LATEST UPLOAD HASHES
 def get_latest_hashes(details, original_hashes):
 
     saved_hashes = details.get("latest_upload_hashes")
@@ -134,6 +140,7 @@ def get_latest_hashes(details, original_hashes):
     }
 
 
+# GENERATE FILE ID
 def get_file_id(filename):
 
     return hashlib.sha256(
@@ -141,12 +148,14 @@ def get_file_id(filename):
     ).hexdigest()
 
 
+# HOME PAGE
 @app.route("/")
 def home():
 
     return render_template("index.html")
 
 
+# UPLOAD FILE
 @app.route("/upload", methods=["POST"])
 def upload_file():
 
@@ -206,7 +215,20 @@ def upload_file():
 
             "latest_upload_at": now,
 
-            "evidence": []
+            "evidence": [],
+
+            # FIRST UPLOAD HISTORY
+            "upload_history": [
+                {
+                    "upload_number": 1,
+                    "filename": original_name,
+                    "uploaded_at": now,
+                    "status": "SAFE",
+                    "original_hashes": current_hashes,
+                    "current_hashes": current_hashes,
+                    "evidence_saved": False
+                }
+            ]
         }
 
         save_records(records)
@@ -222,7 +244,6 @@ def upload_file():
             "original_hashes": current_hashes,
             "current_hashes": current_hashes,
 
-            # Old fields retained for frontend compatibility
             "original_hash": current_hashes["sha256"],
             "current_hash": current_hashes["sha256"],
 
@@ -303,6 +324,58 @@ def upload_file():
 
         evidence_saved = True
 
+    # SAVE EVERY UPLOAD IN HISTORY
+
+    history = details.setdefault("upload_history", [])
+
+    # Initialize history for older records.
+    if not history:
+
+        history.append({
+            "upload_number": 1,
+            "filename": original_name,
+            "uploaded_at": details.get("uploaded_at", now),
+            "status": "SAFE",
+            "original_hashes": original_hashes,
+            "current_hashes": original_hashes,
+            "evidence_saved": False
+        })
+
+        # Preserve the latest known older upload, if available.
+        old_latest_at = details.get("latest_upload_at")
+
+        if old_latest_at and old_latest_at != details.get("uploaded_at"):
+
+            history.append({
+                "upload_number": 2,
+                "filename": original_name,
+                "uploaded_at": old_latest_at,
+                "status": details.get("latest_upload_status", "SAFE"),
+                "original_hashes": original_hashes,
+                "current_hashes": get_latest_hashes(
+                    details, original_hashes
+                ),
+                "evidence_saved": None
+            })
+
+    # ADD THE CURRENT UPLOAD
+    history.append({
+
+        "upload_number": len(history) + 1,
+
+        "filename": original_name,
+
+        "uploaded_at": now,
+
+        "status": status,
+
+        "original_hashes": original_hashes,
+
+        "current_hashes": current_hashes,
+
+        "evidence_saved": evidence_saved
+    })
+
     # SAVE LATEST UPLOAD RESULT
 
     details["latest_upload_status"] = status
@@ -327,7 +400,6 @@ def upload_file():
 
         "current_hashes": current_hashes,
 
-        # Old fields retained for frontend compatibility
         "original_hash": original_hashes["sha256"],
 
         "current_hash": current_hashes["sha256"],
@@ -336,6 +408,51 @@ def upload_file():
     })
 
 
+# UPLOAD HISTORY
+@app.route("/history")
+def upload_history():
+
+    records = load_records()
+
+    history_results = []
+
+    for file_id, details in records.items():
+
+        history = details.get("upload_history", [])
+
+        for item in history:
+
+            history_results.append({
+
+                "filename": item["filename"],
+
+                "upload_number": item["upload_number"],
+
+                "uploaded_at": item["uploaded_at"],
+
+                "status": item["status"],
+
+                "original_hashes": item["original_hashes"],
+
+                "current_hashes": item["current_hashes"],
+
+                "evidence_saved": item["evidence_saved"]
+            })
+
+    history_results.sort(
+        key=lambda item: item["uploaded_at"],
+        reverse=True
+    )
+
+    return jsonify({
+
+        "total_uploads": len(history_results),
+
+        "history": history_results
+    })
+
+
+# CHECK FILE INTEGRITY
 @app.route("/check")
 def check_files():
 
@@ -409,7 +526,6 @@ def check_files():
 
             "current_hashes": current_hashes,
 
-            # Old fields retained for frontend compatibility
             "original_hash": original_hashes["sha256"],
 
             "current_hash": current_hashes["sha256"],
@@ -452,6 +568,7 @@ def check_files():
     })
 
 
+# FILE SIZE ERROR
 @app.errorhandler(413)
 def file_too_large(error):
 
@@ -465,4 +582,5 @@ def file_too_large(error):
 if __name__ == "__main__":
 
     app.run(debug=True)
+
 
